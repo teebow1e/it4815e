@@ -1,0 +1,405 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+
+%% Official HUST Beamer Theme (imported from the cilium-k8s-lab slide workflow)
+\usepackage[
+  color=blue,
+  font=lato,
+  titlefont=avantgarde,
+  footerlogo=mark,
+  bar=thin,
+  titlepage=cover,
+  sectionpage=panel,
+  numbering=fraction,
+  progressbar=on,
+  lang=en,
+  dateaddress=on,
+  address={Hanoi},
+  logolayout=4b,
+  unit={SCHOOL OF INFORMATION AND\newline COMMUNICATION TECHNOLOGY},
+  framebg=off,
+  footermeta=on
+]{source/beamerthemeHUST}
+
+\def\hustnomathextra{1}
+\input{source/hust-setup}
+
+\IfFontExistsTF{Liberation Mono}{%
+  \setmonofont{Liberation Mono}[Scale=0.85]
+}{}
+
+\usepackage[backend=bibtex,style=numeric,sorting=none,maxcitenames=2,mincitenames=1,url=false,doi=false]{biblatex}
+\addbibresource{references.bib}
+\renewcommand*{\bibfont}{\scriptsize}
+
+%% Clean minimal helpers
+\definecolor{SlideMuted}{HTML}{5C5A55}
+\definecolor{SlideHi}{HTML}{E6E8EC}
+\definecolor{OkGreen}{HTML}{15803D}
+\definecolor{WarnAmber}{HTML}{B45309}
+\newcommand{\hi}[1]{\cellcolor{SlideHi}\textbf{#1}}
+\newcommand{\muted}[1]{\textcolor{SlideMuted}{#1}}
+\newcommand{\stDone}{\textcolor{OkGreen}{\textbf{DONE}}}
+\newcommand{\stPart}{\textcolor{WarnAmber}{\textbf{PARTIAL}}}
+\newcommand{\stTodo}{\textcolor{hustalert}{\textbf{TODO}}}
+\newcommand{\stBeyond}{\textcolor{SlideMuted}{\textbf{L4/L5}}}
+\newcommand{\cl}[2]{\begin{tabular}[t]{@{}l@{}}\textbf{#1}\\[-1pt]#2\end{tabular}}
+\newcommand{\clx}[3]{\begin{tabular}[t]{@{}l@{}}\textbf{#1}\\[-1pt]\textbf{#2}\\[-1pt]#3\end{tabular}}
+\newcommand{\fig}[2][0.62]{\includegraphics[width=0.94\textwidth,height=#1\textheight,keepaspectratio]{figures/#2.png}}
+
+%% Presentation metadata
+\title[Centralised Backup with PBS]{%
+  {\normalsize IT4815E --- TOPIC 16 · GROUP B}\\[5pt]%
+  {\bfseries Centralised Backup with\\ Proxmox Backup Server}%
+}
+\subtitle{Restoring a server and its database after a wiper attack --- mapped to TCVN 11930:2017}
+\author[Topic 16 · SOICT, HUST]{[Student 1 --- ID] \\[2pt] [Student 2 --- ID]}
+\institute{School of Information and Communication Technology,\\Hanoi University of Science and Technology}
+\date{\hustdate{22}{12}{2026}}
+
+\begin{document}
+
+%% ===========================================================================
+%% Cover + outline
+%% ===========================================================================
+\hustsetup{slogantext={}}
+\begin{frame}[plain,noframenumbering]
+  \titlepage
+\end{frame}
+
+\begin{frame}[noprogressbar]{\husttoctitle}{\husttocsubtitle}
+  \tableofcontents[split=3,hideallsubsections]
+\end{frame}
+
+%% ===========================================================================
+%% 1. Context & scope
+%% ===========================================================================
+\section[Context \& Scope]{Context \& Scope}
+
+\begin{frame}{Backup Is the Last Line of Defence}{Ransomware, wipers, admin mistakes and hardware failure all end in the same question: can we restore?}
+  \small
+  \vspace{0.4em}
+  \begin{itemize}\setlength{\itemsep}{9pt}
+    \item \textbf{Prevention fails sometimes:} one phished administrator with a hypervisor shell can destroy every VM disk on a node.
+    \item \textbf{A backup only counts if it restores:} the real metrics are \textbf{RPO} (how much data we lose) and \textbf{RTO} (how long we are down).
+    \item \textbf{Centralised backup:} one server, one policy, one audit trail for all nodes --- instead of per-host scripts and USB disks.
+    \item \textbf{Our scenario:} back up a Proxmox VE node to \textbf{Proxmox Backup Server (PBS)}, wipe it with a simulated attack, then restore the server and its database.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{What We Deliver}{Each course requirement maps to one artefact in the Git repository}
+  \footnotesize
+  \vspace{0.2em}
+  \renewcommand{\arraystretch}{1.42}
+  \setlength{\tabcolsep}{6pt}
+  \begin{tabularx}{\textwidth}{@{}>{\bfseries\raggedright\arraybackslash}p{40mm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{38mm}@{}}
+    \toprule
+    \textbf{Requirement} & \textbf{Our deliverable} & \textbf{Where} \\
+    \midrule
+    Architecture \& principles & PBS chunk store, deduplication, integrity, access control & Slides 4--8 \\
+    Compare with traditional / commercial & PBS vs.\ Bareos vs.\ scripts vs.\ Veeam-class suites & Slides 9--10 \\
+    Repeatable deployment & Ansible playbooks, idempotent (\texttt{changed=0}) & Slide 16; \texttt{1-setup/} \\
+    $\geq$ 1 demo scenario + limitations & Wiper attack $\to$ restore VM and SQLite DB & Demo: slide 17; limits: 14--15 \\
+    Group B: standard mapping & TCVN 11930:2017 clause $\to$ config $\to$ evidence & Slides 11--13 \\
+    Isolated lab only & Private PVE/PBS VMs; the workload VM has its NIC removed & Slide 16 \\
+    \bottomrule
+  \end{tabularx}
+\end{frame}
+
+%% ===========================================================================
+%% 2. Architecture
+%% ===========================================================================
+\section[PBS Architecture]{Proxmox Backup Server Architecture}
+
+\begin{frame}{PBS at a Glance}{Open-source, client--server backup built for Proxmox VE and Linux hosts\cite{pbsdocs}}
+  \small
+  \vspace{0.4em}
+  \begin{itemize}\setlength{\itemsep}{8pt}
+    \item \textbf{Open source, Rust:} AGPL-v3 code base; no artificial limit on datastores or backup size.
+    \item \textbf{Content-addressed storage:} data is split into chunks named by their \textbf{SHA-256}; identical chunks are stored once.
+    \item \textbf{Every snapshot looks like a full backup} but only new chunks are sent: \textbf{incremental transfer, no backup chains to manage}.
+    \item \textbf{Built-in protection:} \texttt{zstd} compression, optional client-side \textbf{AES-256-GCM}, TLS on the wire, verify jobs.
+    \item \textbf{Off-server copies:} sync jobs to a remote PBS, tape backup, S3-compatible backend.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Architecture: Who Talks to Whom}{A client uploads chunks over HTTPS; the server owns storage, permissions and maintenance jobs}
+  \centering
+  \fig{fig1_architecture}
+
+  \vspace{0.3em}
+  \footnotesize
+  \begin{columns}[T,totalwidth=\textwidth]
+    \begin{column}{0.32\textwidth}
+      \textbf{\textcolor{hustmain}{Client side}}\\
+      QEMU keeps a dirty bitmap; \texttt{vzdump} sends only changed blocks.
+    \end{column}
+    \begin{column}{0.32\textwidth}
+      \textbf{\textcolor{hustmain}{Trust boundary}}\\
+      TLS on \texttt{:8007}, API token, fingerprint pinned in PVE.
+    \end{column}
+    \begin{column}{0.32\textwidth}
+      \textbf{\textcolor{hustmain}{Server side}}\\
+      Datastore plus prune, GC and verify jobs; optional sync and tape.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Backup Pipeline: Chunk, Hash, Deduplicate, Pack, Store}{Fixed 4\,MiB chunks for VM images; content-defined (Buzhash) chunks for file archives\cite{pbstech}}
+  \centering
+  \fig{fig2_pipeline}
+
+  \vspace{0.3em}
+  \footnotesize
+  \muted{Dirty bitmaps let PVE skip unchanged blocks \emph{before} reading them; the server never needs storage snapshots.}
+\end{frame}
+
+\begin{frame}{Datastore Layout and Garbage Collection}{A snapshot is only a few small index files; chunks are shared and reclaimed by mark-and-sweep}
+  \centering
+  \fig{fig3_datastore_gc}
+
+  \vspace{0.3em}
+  \footnotesize
+  \muted{Deleting a snapshot frees nothing at once: space returns only after GC; the 24\,h\,5\,min grace period protects running backups\cite{pbsdocs}.}
+\end{frame}
+
+\begin{frame}{Security Model: Integrity, Confidentiality, Access Control}{Three independent layers --- each one maps to a TCVN 11930:2017 requirement}
+  \small
+  \begin{columns}[T,totalwidth=\textwidth]
+    \begin{column}{0.32\textwidth}
+      \textbf{\textcolor{hustmain}{Integrity}}
+      \begin{itemize}\setlength{\itemsep}{5pt}
+        \item SHA-256 per chunk; CRC-32 inside the chunk file.
+        \item Manifest \texttt{index.json} lists every file digest.
+        \item \textbf{Verify jobs} re-read and re-hash on a schedule.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.32\textwidth}
+      \textbf{\textcolor{hustmain}{Confidentiality}}
+      \begin{itemize}\setlength{\itemsep}{5pt}
+        \item TLS for every client--server call.
+        \item \textbf{Client-side AES-256-GCM}: the server stores ciphertext only.
+        \item Optional RSA master key to recover a lost key file.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.32\textwidth}
+      \textbf{\textcolor{hustalert}{Access control}}
+      \begin{itemize}\setlength{\itemsep}{5pt}
+        \item ACL path \texttt{/datastore/<name>[/<ns>]} + role.
+        \item One API token per PVE host or cluster.
+        \item \texttt{Datastore.Backup}: \textbf{create, not delete or alter}\cite{pbsdocs}.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+%% ===========================================================================
+%% 3. Comparison
+%% ===========================================================================
+\section[PBS vs.\ Alternatives]{PBS vs.\ Traditional and Commercial Solutions}
+
+\begin{frame}{Two Design Philosophies: Bareos vs.\ PBS}{Catalog-and-volume model (Bacula heritage) vs.\ content-addressed chunk store\cite{bareosdocs}}
+  \centering
+  \fig{fig4_bareos_vs_pbs}
+
+  \vspace{0.3em}
+  \footnotesize
+  \begin{columns}[T,totalwidth=\textwidth]
+    \begin{column}{0.48\textwidth}
+      \textbf{\textcolor{hustmain}{Bareos:}} generic, many OSes and plugins; Full/Diff/Incr levels tracked in a PostgreSQL catalog.
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{\textcolor{hustalert}{PBS:}} fewer moving parts, inline dedup, VM-aware --- but centred on Proxmox and Linux.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Side-by-Side Comparison}{Why we chose PBS for a Proxmox lab --- and where the others win}
+  \scriptsize
+  \vspace{0.1em}
+  \renewcommand{\arraystretch}{1.28}
+  \setlength{\tabcolsep}{4.5pt}
+  \begin{tabularx}{\textwidth}{@{}>{\bfseries\raggedright\arraybackslash}p{21mm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    \textbf{Dimension} & \textbf{PBS} & \textbf{Bareos} & \textbf{Scripts (rsync/tar + cron)} & \textbf{Commercial (Veeam-class)} \\
+    \midrule
+    Model & \hi{Client--server, 2 parts} & Director + SD + FD + SQL catalog & No server, no catalog & Server + agents + proxies \\
+    Dedup / incremental & \hi{Inline chunk dedup; every snapshot restorable alone} & File-level Full/Diff/Incr chains & Delta transfer only & Block-level, global dedup \\
+    Coverage & PVE VMs/CTs, Linux files & \hi{Broad: many OSes, DB and VM plugins} & Anything scriptable & \hi{Widest: hypervisors, SaaS, DB agents} \\
+    Integrity & SHA-256 + verify jobs & Verify jobs, file checksums & Manual & Automated restore tests \\
+    Immutability & ACL + off-site sync; WORM on tape & Storage-level options & None & Hardened repo / object lock \\
+    Cost & \hi{Free; paid support optional} & Free core; subscription & Free, but staff time & Licence per workload/capacity \\
+    \bottomrule
+  \end{tabularx}
+\end{frame}
+
+%% ===========================================================================
+%% 5. TCVN 11930:2017
+%% ===========================================================================
+\section[TCVN 11930:2017]{Group B: TCVN 11930:2017 Mapping}
+
+\begin{frame}{The Standard in One Picture}{TCVN 11930:2017: basic information-system security requirements, five levels, management + technical parts\cite{tcvn11930}}
+  \centering
+  \fig[0.52]{fig8_tcvn_levels}
+
+  \vspace{0.3em}
+  \footnotesize
+  \begin{columns}[T,totalwidth=\textwidth]
+    \begin{column}{0.48\textwidth}
+      \textbf{\textcolor{hustmain}{Where to look:}} \texttt{x.1.5.3} (data management policy) and \texttt{x.2.4.*} (integrity, confidentiality, backup). The clause prefix is $4+\text{level}$: Level 3 $\to$ \texttt{7.x.x}.
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{\textcolor{hustalert}{Our target is Level 3:}} clauses 7.1.5.3, 7.2.4.1--7.2.4.3 and their neighbours; L4/L5 are shown as the gap.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Clause $\to$ Configuration $\to$ Evidence (1/2): Backup \& Data Protection}{Level 3 technical requirements; status = current repository state; E1--E10 = evidence captured in the demo (\texttt{NOTES.md})}
+  \scriptsize
+  \renewcommand{\arraystretch}{1.3}
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{19mm}>{\raggedright\arraybackslash}p{36mm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{40mm}@{}}
+    \toprule
+    \textbf{Clause / status} & \textbf{Requirement (summary)} & \textbf{Configuration} & \textbf{Evidence} \\
+    \midrule
+    \cl{7.2.4.3\,a}{\stDone} & Back up system config, OS, database, business data & \texttt{vzdump 9251 --storage lab-pbs --mode snapshot} (whole VM) & E1: PBS \emph{Content} tab; \texttt{pvesm list lab-pbs} \\
+    \cl{7.2.4.3\,c}{\stDone} & Independent storage system for backups & Separate host \texttt{.175}, own datastore \texttt{lab-ip} & E2: \texttt{pvesm status} $\to$ \texttt{lab-pbs} active \\
+    \cl{7.2.4.3\,b}{\stPart} & Classify and label stored data & Backup group \texttt{vm/9251}; notes and namespaces planned & E3: group and comment fields in PBS \\
+    \cl{7.2.4.1}{\stPart} & Store data with integrity check codes & SHA-256 per chunk (built in); verify job not scheduled yet & E4: verify task log \texttt{OK} \\
+    \cl{7.2.4.2}{\stTodo} & Encrypted storage, strong algorithms & TLS in transit; AES-256-GCM key file still to enable & E5: manifest \texttt{crypt-mode} $=$ \texttt{encrypt} \\
+    \bottomrule
+  \end{tabularx}
+\end{frame}
+
+\begin{frame}{Clause $\to$ Configuration $\to$ Evidence (2/2): Access, Logs, Process \& Beyond Level 3}{Management and supporting technical clauses}
+  \scriptsize
+  \renewcommand{\arraystretch}{1.3}
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{19mm}>{\raggedright\arraybackslash}p{36mm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{40mm}@{}}
+    \toprule
+    \textbf{Clause / status} & \textbf{Requirement (summary)} & \textbf{Configuration} & \textbf{Evidence} \\
+    \midrule
+    \cl{7.2.2.1--2}{\stPart} & Server authentication, access control & Dedicated user + token, one-path ACL, HTTPS \texttt{:8007}; 2FA off & E6: \texttt{proxmox-backup-manager acl list} \\
+    \cl{7.2.2.3}{\stPart} & Logs, time sync, retention $\geq$ 3 months & PBS task log + journal; time zone set by playbook & E7: \emph{Tasks} log; \texttt{timedatectl} \\
+    \cl{7.2.1.1\,b}{\stDone} & Centralised backup management & One PBS datastore for all PVE nodes & E8: PBS dashboard \\
+    \cl{7.1.5.3\,a--b}{\stTodo} & Backup/restore policy, periodic backup & PVE backup job + prune schedule (demo: manual \texttt{vzdump}) & E9: \emph{Datacenter $\to$ Backup} job \\
+    \cl{7.1.5.8\,h}{\stDone} & Periodic incident-response drills & This wiper $\to$ restore exercise & E10: restore script output \\
+    \clx{8.2.4.3\,d}{9.2.4.3\,đ--e}{\stBeyond} & HA hot restore; off-site copy; $\geq$ 2 links & Remote PBS sync, tape, live-restore (not built) & --- \\
+    \bottomrule
+  \end{tabularx}
+\end{frame}
+
+%% ===========================================================================
+%% 6. Limitations & next steps
+%% ===========================================================================
+\section[Limitations]{Limitations \& Next Steps}
+
+\begin{frame}{Limitations of PBS and How to Mitigate Them}{Honest trade-offs --- none of them is hidden by the demo}
+  \scriptsize
+  \vspace{0.1em}
+  \renewcommand{\arraystretch}{1.3}
+  \setlength{\tabcolsep}{5pt}
+  \begin{tabularx}{\textwidth}{@{}>{\bfseries\raggedright\arraybackslash}p{40mm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    \textbf{Limitation} & \textbf{Why it matters} & \textbf{Mitigation} \\
+    \midrule
+    \textcolor{hustalert}{No true immutability} & Protection is ACL-based; an attacker with PBS admin rights or root on the PBS host can delete data & Separate credentials, off-site pull sync that keeps removed snapshots, tape/WORM \\
+    Proxmox-centric & Best for PVE VMs/CTs and Linux files; no native VMware/Hyper-V or SaaS agents & Use Bareos or a commercial suite for heterogeneous estates \\
+    Not application-aware & Guest Agent freeze gives filesystem consistency only & Pre/post hooks, logical dumps (\texttt{sqlite3 .backup}) \\
+    Key management is on you & Lose the client key $\Rightarrow$ data unrecoverable; encrypted chunks cannot be deduplicated across keys & RSA master key stored offline; key escrow procedure \\
+    Poisoned restore points & A scheduled backup after the attack stores the \emph{wiped} VM; a client can also flood the datastore so prune drops good snapshots & Protected snapshots, long retention, restore-test before trusting ``latest'' \\
+    Slow, delayed space reclaim & Restore reads many small chunks (random I/O); space is freed only after GC (24\,h\,5\,min grace) & SSD or ZFS metadata devices; schedule GC and prune on the server \\
+    \bottomrule
+  \end{tabularx}
+\end{frame}
+
+\begin{frame}{Lab Gaps and Roadmap}{Where our own setup falls short of Level 3 --- and the order in which we would close it}
+  \small
+  \begin{columns}[T,totalwidth=\textwidth]
+    \begin{column}{0.53\textwidth}
+      \textbf{\textcolor{hustalert}{Observed in the current lab}}
+      \vspace{0.4em}
+      \begin{itemize}\setlength{\itemsep}{6pt}
+        \item \textbf{Single PBS, no off-site copy:} 3-2-1 and Level 4/5 not met.
+        \item \textbf{No client-side encryption, scheduled backup, prune, GC or verify job} configured yet.
+        \item \textbf{Manual demo backup:} \texttt{vzdump} is run by hand.
+        \item \textbf{Script debt:} restore script expects marker lines the wiper does not write, so the \texttt{.bashrc} banner survives; \texttt{3-reference/backup-to-pbs.sh} still calls a retired helper.
+      \end{itemize}
+    \end{column}
+
+    \begin{column}{0.43\textwidth}
+      \textbf{\textcolor{hustmain}{Roadmap}}
+      \vspace{0.4em}
+      \begin{enumerate}\setlength{\itemsep}{6pt}
+        \item Scheduled backup + prune + verify jobs (Ansible).
+        \item Client-side AES-256-GCM key and offline master key.
+        \item Second PBS with pull sync (\emph{remove-vanished} off).
+        \item Periodic restore drill to a \emph{new} VMID, automated.
+        \item 2FA and notification mail for failed jobs.
+      \end{enumerate}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+%% ===========================================================================
+%% 4. Lab (last): environment diagram + what we will mention
+%% ===========================================================================
+\section[Lab \& Scenario]{Lab Environment \& Scenario}
+
+\begin{frame}{Lab Environment}{Isolated network: two hand-installed Proxmox hosts, a simulated attacker, everything else configured by Ansible}
+  \centering
+  \fig[0.68]{fig5_lab_topology}
+
+  \vspace{0.2em}
+  \footnotesize
+  \muted{The workload VM has no NIC after first boot. The attack starts from the post-exploitation point: a root shell on the PVE node.}
+\end{frame}
+
+\begin{frame}{What We Will Mention}{From a real-world entry point to a verified restore}
+  \footnotesize
+  \begin{columns}[T,totalwidth=\textwidth]
+    \begin{column}{0.50\textwidth}
+      \textbf{\textcolor{hustalert}{Entry point: CVE-2023-54391}}\cite{psa2026}
+      \vspace{0.3em}
+      \begin{itemize}\setlength{\itemsep}{3pt}
+        \item \textbf{Flaw:} any \texttt{tfa-challenge} value on \texttt{POST /access/ticket} skips the password check.
+        \item \textbf{Result:} login as any enabled user without 2FA, incl.\ \texttt{root@pam} $\to$ node shell.
+        \item \textbf{Affected:} \texttt{libpve-access-control} $<$ 8.0.4 (PVE 7.x, initial 8.0; EOL). CVSS 9.8 / 9.3\cite{nvd54391}.
+        \item \textbf{In the wild:} advisory reports exploitation; forum posts mention ransomware on exposed PVE 7 --- CVE link \emph{not confirmed} by Proxmox.
+        \item \textbf{Defences:} upgrade, 2FA, no Internet-facing \texttt{:8006} --- \textbf{and backups that survive a root shell}.
+      \end{itemize}
+    \end{column}
+
+    \begin{column}{0.46\textwidth}
+      \textbf{\textcolor{hustmain}{What we demonstrate}}
+      \vspace{0.3em}
+      \begin{enumerate}\setlength{\itemsep}{3.5pt}
+        \item Lab built from Git: Ansible, \texttt{changed=0}.
+        \item Backup to PBS with a create-only token.
+        \item Wiper from the root shell (\texttt{--confirm}, lab only). \textbf{We do not run the exploit}; a patched PVE 8 is not affected.
+        \item Victim sees: VM will not boot, ransom banner.
+        \item Restore from PBS, then verify.
+        \item DB proof: \texttt{integrity\_check = ok}, \texttt{pre-backup} present, \texttt{post-backup} absent (RPO).
+        \item Why the backups survived --- and what would not survive (PBS admin credentials).
+        \item Evidence E1--E10 and limitations.
+      \end{enumerate}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+%% ===========================================================================
+%% References + closing
+%% ===========================================================================
+\begin{hustreferencesframe}
+\end{hustreferencesframe}
+
+\begin{hustdarkframe}
+  \centering
+  \vspace*{0.20\paperheight}
+  {\Huge\bfseries\color{white} THANK YOU FOR LISTENING\par}
+  \vspace{1.0em}
+  {\large\color{hustsubyellow} Questions \& Live Demo\par}
+  \vspace{1.8em}
+  {\small\color{white!80} Topic 16: Proxmox Backup Server \quad$\cdot$\quad Reproducible Git Lab\par}
+\end{hustdarkframe}
+
+\end{document}
