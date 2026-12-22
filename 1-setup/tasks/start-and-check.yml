@@ -1,0 +1,20 @@
+---
+- name: Read VM power state
+  ansible.builtin.command: qm status 9251
+  register: power
+  changed_when: false
+
+- name: Start VM 9251
+  ansible.builtin.command: qm start 9251
+  when: "power.stdout != 'status: running'"
+  changed_when: true
+
+- name: Check SQLite and the guest HTTP service through QEMU
+  ansible.builtin.command: qm guest exec 9251 --timeout 20 -- /usr/local/sbin/lab-ip-app inspect
+  changed_when: false
+  register: health
+  retries: 60
+  delay: 3
+  until: >-
+    health.rc == 0 and (health.stdout | from_json).exitcode | default(-1) == 0
+    and (health.stdout | from_json)['out-data'].splitlines()[-2:] == ['ok', 'LAB_IP_HTTP_OK']

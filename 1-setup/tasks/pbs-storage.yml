@@ -1,0 +1,68 @@
+---
+- name: Check for a newly issued token on PBS
+  ansible.builtin.stat:
+    path: /root/.lab-ip-pve.token
+    get_checksum: false
+  delegate_to: pbs
+  register: pending
+
+- name: Find the current PBS storage settings
+  ansible.builtin.set_fact:
+    pbs_store: "{{ storage.stdout | from_json | selectattr('storage', 'equalto', 'lab-pbs') | first | default({}) }}"
+
+- name: Protect any unrelated storage using the same ID
+  ansible.builtin.assert:
+    that:
+      - pbs_store.type == 'pbs'
+      - pbs_store.server == hostvars.pbs.ansible_host
+      - pbs_store.datastore == 'lab-ip'
+      - pbs_store.username == 'lab-ip@pbs!pve'
+  when: pbs_store != {}
+
+- name: Require a token for first-time setup
+  ansible.builtin.assert:
+    that: pending.stat.exists or pbs_store != {}
+    fail_msg: Run site.yml first. If the token secret is lost, run site.yml -e rotate_token=true.
+  when: not ansible_check_mode
+
+- name: Register or update the backup storage
+  when: pending.stat.exists and not ansible_check_mode
+  block:
+    - name: Read the certificate fingerprint over SSH
+      ansible.builtin.command: openssl x509 -in /etc/proxmox-backup/proxy.pem -noout -sha256 -fingerprint
+      delegate_to: pbs
+      changed_when: false
+      register: cert
+
+    - name: Read the pending token
+      ansible.builtin.slurp:
+        src: /root/.lab-ip-pve.token
+      delegate_to: pbs
+      register: secret
+      no_log: true
+
+    - name: Pass the secret to pvesm on standard input
+      ansible.builtin.command:
+        cmd: >-
+          pvesm {{ 'set' if pbs_store else 'add pbs' }} lab-pbs
+          --server {{ hostvars.pbs.ansible_host }} --datastore lab-ip
+          --username lab-ip@pbs!pve --content backup
+          --fingerprint {{ cert.stdout.split('=')[-1] | lower }} --password
+        stdin: "{{ secret.content | b64decode }}"
+      no_log: true
+      changed_when: true
+
+- name: Verify PVE can access the datastore
+  ansible.builtin.command: pvesh get /nodes/{{ ansible_facts.hostname }}/storage/lab-pbs/status --output-format json
+  register: status
+  changed_when: false
+  check_mode: false
+  failed_when: status.rc != 0 or not (status.stdout | from_json).active
+  when: not ansible_check_mode or pbs_store != {}
+
+- name: Remove the temporary secret after successful verification
+  ansible.builtin.file:
+    path: /root/.lab-ip-pve.token
+    state: absent
+  delegate_to: pbs
+  when: pending.stat.exists

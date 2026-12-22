@@ -1,0 +1,7 @@
+---
+- name: Configure the backup server
+  ansible.builtin.import_playbook: 00-setup-pbs.yml
+  when: use_pbs | default(true) | bool
+
+- name: Configure the hypervisor
+  ansible.builtin.import_playbook: 01-setup-pve.yml

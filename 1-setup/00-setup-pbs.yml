@@ -1,0 +1,94 @@
+---
+- name: Prepare Proxmox Backup Server
+  hosts: pbs
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    rotate_token: false
+    datastore_path: /var/lib/lab-ip/datastore
+    lab_store: "{{ datastores.stdout | from_json | selectattr('name', 'equalto', 'lab-ip') | first | default({}) }}"
+    user_exists: "{{ 'lab-ip@pbs' in (users.stdout | from_json | map(attribute='userid')) }}"
+
+  tasks:
+    - name: List PBS datastores
+      ansible.builtin.command: proxmox-backup-manager datastore list --output-format json
+      register: datastores
+      changed_when: false
+      check_mode: false
+
+    - name: Do not grant access to a different datastore with the same name
+      ansible.builtin.assert:
+        that: not lab_store or lab_store.path == datastore_path
+        quiet: true
+
+    - name: Create the lab datastore
+      when: not lab_store
+      block:
+        - name: Prepare the datastore directory
+          ansible.builtin.file:
+            path: "{{ datastore_path }}"
+            state: directory
+            mode: "0755"
+
+        - name: Initialize the PBS chunk store
+          ansible.builtin.command: proxmox-backup-manager datastore create lab-ip {{ datastore_path }}
+          changed_when: true
+
+    - name: List PBS users
+      ansible.builtin.command: proxmox-backup-manager user list --output-format json
+      register: users
+      changed_when: false
+      check_mode: false
+
+    - name: Create the backup user
+      ansible.builtin.command: proxmox-backup-manager user create lab-ip@pbs
+      when: not user_exists
+      changed_when: true
+
+    - name: List the user's API tokens
+      ansible.builtin.command: proxmox-backup-manager user list-tokens lab-ip@pbs --output-format json
+      register: tokens
+      changed_when: false
+      check_mode: false
+      when: not ansible_check_mode or user_exists
+
+    - name: Provision the PVE token
+      vars:
+        token_exists: "{{ 'lab-ip@pbs!pve' in (tokens.stdout | default('[]') | from_json | map(attribute='tokenid')) }}"
+      when: not ansible_check_mode and (not token_exists or rotate_token | bool)
+      block:
+        - name: Revoke the old token only on explicit rotation
+          ansible.builtin.command: proxmox-backup-manager user delete-token lab-ip@pbs pve
+          when: token_exists
+          changed_when: true
+
+        - name: Generate the PVE token
+          ansible.builtin.command: proxmox-backup-manager user generate-token lab-ip@pbs pve
+          register: token
+          no_log: true
+          changed_when: true
+
+        # PBS only returns the secret once. Keep it until PVE confirms access.
+        - name: Stage the secret on PBS for playbook 01
+          ansible.builtin.copy:
+            content: "{{ (token.stdout | regex_replace('^Result: *', '') | from_json).value }}"
+            dest: /root/.lab-ip-pve.token
+            mode: "0600"
+          no_log: true
+
+    - name: List datastore permissions
+      ansible.builtin.command: proxmox-backup-manager acl list --output-format json
+      register: acls
+      changed_when: false
+      check_mode: false
+
+    - name: Grant backup access to both the user and the token
+      ansible.builtin.command: proxmox-backup-manager acl update /datastore/lab-ip DatastoreBackup --auth-id {{ item }}
+      changed_when: true
+      loop:
+        - lab-ip@pbs
+        - lab-ip@pbs!pve
+      when: >-
+        item not in (acls.stdout | from_json
+        | selectattr('path', 'equalto', '/datastore/lab-ip')
+        | selectattr('roleid', 'equalto', 'DatastoreBackup') | map(attribute='ugid'))

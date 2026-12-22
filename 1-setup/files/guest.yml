@@ -1,0 +1,121 @@
+#cloud-config
+hostname: lab-ip-alpine
+preserve_hostname: false
+disable_root: true
+ssh_pwauth: false
+chpasswd:
+  expire: false
+  users:
+    - {name: root, type: text, password: labalpine}
+packages:
+  - sqlite
+  - qemu-guest-agent
+  - busybox-extras
+  - bash
+write_files:
+  - path: /usr/local/sbin/lab-ip-app
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      set -eu
+      data=/var/lib/lab-ip
+      db=$data/app.db
+      case "$1" in
+        init)
+          mkdir -p "$data/www/cgi-bin"
+          sqlite3 -bail "$db" "CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, item TEXT NOT NULL); INSERT OR IGNORE INTO orders VALUES ('pre-backup', 'Alpine');"
+          sqlite3 -bail "$db" "CREATE TABLE IF NOT EXISTS catalog (sku TEXT PRIMARY KEY, name TEXT NOT NULL, price REAL NOT NULL); INSERT OR IGNORE INTO catalog (sku, name, price) VALUES ('ALP-STK', 'Alpine Sticker Pack', 3.5), ('ALP-MUG', 'Lab Ceramic Mug', 12.0), ('ALP-TEE', 'Backup Survivor Tee', 19.9), ('ALP-HOD', 'Incident Responder Hoodie', 42.0), ('ALP-CAP', 'Snapshot Cap', 15.25);"
+          sqlite3 -bail "$db" "CREATE TABLE IF NOT EXISTS customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, city TEXT, vip INTEGER NOT NULL DEFAULT 0); INSERT OR IGNORE INTO customers (id, name, city, vip) VALUES (1, 'Mai Tran', 'Ha Noi', 1), (2, 'Linh Pham', 'Da Nang', 0), (3, 'Quang Le', 'Ho Chi Minh City', 1), (4, 'An Nguyen', 'Can Tho', 0);"
+          printf '%s\n' 'LAB-IP workload configuration' > "$data/app.conf"
+          ln -sf /usr/local/sbin/lab-ip-health "$data/www/cgi-bin/health"
+          ;;
+        checkpoint)
+          sqlite3 -bail "$db" "DELETE FROM orders WHERE id = 'post-backup';"
+          sqlite3 -bail "$db" ".backup '$data/checkpoint.db'"
+          ;;
+        post-backup)
+          sqlite3 -bail "$db" "INSERT OR IGNORE INTO orders VALUES ('post-backup', 'After snapshot');"
+          ;;
+        inspect)
+          cat /etc/alpine-release
+          sha256sum "$data/app.conf"
+          sqlite3 -bail "$db" 'SELECT id, item FROM orders ORDER BY id; PRAGMA integrity_check;'
+          wget -qO- http://127.0.0.1:8080/cgi-bin/health
+          ;;
+        restore-db)
+          test "$(sqlite3 -bail "$db" 'PRAGMA integrity_check;')" = ok
+          test "$(sqlite3 -bail "$db" 'SELECT id FROM orders ORDER BY id;')" = pre-backup
+          sqlite3 -bail "$data/restored.db" ".restore '$data/checkpoint.db'"
+          test "$(sqlite3 -bail "$data/restored.db" 'PRAGMA integrity_check;')" = ok
+          test "$(sqlite3 -bail "$data/restored.db" 'SELECT id FROM orders ORDER BY id;')" = pre-backup
+          echo 'SQLite .restore: pre-backup present, post-backup absent, integrity_check=ok'
+          ;;
+        *) exit 2 ;;
+      esac
+  - path: /usr/local/sbin/lab-ip-health
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      if [ "$(sqlite3 -readonly /var/lib/lab-ip/app.db "SELECT item FROM orders WHERE id = 'pre-backup';")" = Alpine ]; then
+        printf 'Content-Type: text/plain\r\n\r\nLAB_IP_HTTP_OK\n'
+      else
+        printf 'Status: 503 Service Unavailable\r\n\r\n'
+      fi
+  - path: /etc/init.d/lab-ip-http
+    permissions: '0755'
+    content: |
+      #!/sbin/openrc-run
+      description="Lab SQLite health endpoint"
+      command=/bin/busybox-extras
+      command_args="httpd -f -p 127.0.0.1:8080 -h /var/lib/lab-ip/www"
+      command_background=true
+      pidfile=/run/lab-ip-http.pid
+  - path: /usr/local/sbin/lab-ip-finalize
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      set -eu
+      # Make bash root's interactive login shell on the serial console, if present.
+      if command -v bash >/dev/null 2>&1; then
+        sed -i 's#^\(root:.*\):/bin/[^:]*$#\1:/bin/bash#' /etc/passwd
+      fi
+  - path: /root/.bash_profile
+    permissions: '0644'
+    content: |
+      # Login shells (serial console) pull in the interactive config.
+      [ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"
+  - path: /root/.bashrc
+    permissions: '0644'
+    content: |
+      # Lab-IP Alpine - interactive shell config
+      case $- in *i*) ;; *) return ;; esac
+      HISTSIZE=2000
+      HISTCONTROL=ignoreboth
+      export LANG=C.UTF-8
+      PS1='\[\e[1;32m\]lab-ip\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
+      alias ll='ls -lah'
+      alias la='ls -A'
+      alias df='df -h'
+      alias health='wget -qO- http://127.0.0.1:8080/cgi-bin/health; echo'
+      alias orders='sqlite3 -box /var/lib/lab-ip/app.db "SELECT * FROM orders;"'
+      alias catalog='sqlite3 -box /var/lib/lab-ip/app.db "SELECT * FROM catalog ORDER BY price;"'
+      alias customers='sqlite3 -box /var/lib/lab-ip/app.db "SELECT * FROM customers;"'
+      labdb() { sqlite3 -box /var/lib/lab-ip/app.db "$@"; }
+  - path: /etc/motd
+    permissions: '0644'
+    content: |
+      ------------------------------------------------------------
+       Lab-IP Alpine workload  -  SQLite order service on :8080
+       Sample tables : orders | catalog | customers
+       Handy aliases : orders  catalog  customers  health
+       Raw SQL       : labdb "SELECT ..."
+      ------------------------------------------------------------
+runcmd:
+  - [/usr/local/sbin/lab-ip-app, init]
+  - [/usr/local/sbin/lab-ip-finalize]
+  - [rc-update, add, lab-ip-http, default]
+  - [rc-service, lab-ip-http, start]
+  - [rc-update, add, qemu-guest-agent, default]
+  # PVE removes the NoCloud drive once the guest agent reports a healthy app.
+  - [touch, /etc/cloud/cloud-init.disabled]
+  - [rc-service, qemu-guest-agent, start]

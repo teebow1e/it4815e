@@ -1,0 +1,84 @@
+---
+- name: Resolve the cloud-init snippet on PVE
+  ansible.builtin.command: pvesm path lab-ip-disks:snippets/lab-ip-guest.yml
+  register: snippet
+  changed_when: false
+  check_mode: false
+  failed_when: snippet.rc != 0 or snippet.stdout != lab_root + '/storage/snippets/lab-ip-guest.yml'
+  when: "not ansible_check_mode or 'lab-ip-disks' in (storage.stdout | from_json | map(attribute='storage'))"
+
+- name: Install the Alpine cloud-init configuration
+  ansible.builtin.copy:
+    src: files/guest.yml
+    dest: "{{ lab_root }}/storage/snippets/lab-ip-guest.yml"
+    mode: "0600"
+
+- name: Check whether VM 9251 already exists
+  ansible.builtin.stat:
+    path: /etc/pve/qemu-server/9251.conf
+  register: vm
+
+- name: Build the Alpine VM only once
+  when: not vm.stat.exists and not ansible_check_mode
+  vars:
+    image: alpine-3.24.4-x86_64-cloudinit-r0.qcow2
+  block:
+    - name: Download and verify the Alpine cloud image
+      ansible.builtin.get_url:
+        url: "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud/{{ image }}"
+        dest: "{{ lab_root }}/cache/{{ image }}"
+        checksum: sha512:deaf133ef03ea58fc38abcfe11ec8847d97a7e4b30b9ec5d9df62b945eead7a59638464bd4a421caca6498fe8e4ee5d0c8e21d828c34ec529aecc88ab6f01364
+        mode: "0600"
+        timeout: 120
+      register: download
+      retries: 3
+      delay: 5
+      until: download is succeeded
+
+    - name: Create VM 9251 with a QCOW2 boot disk and temporary DHCP
+      ansible.builtin.command: >-
+        qm create 9251 --name lab-ip-alpine --description lab-ip-managed
+        --memory 512 --cores 1 --ostype l26 --agent enabled=1 --bios seabios
+        --serial0 socket --scsihw virtio-scsi-pci
+        --scsi0 lab-ip-disks:0,import-from={{ lab_root }}/cache/{{ image }},format=qcow2
+        --boot order=scsi0 --net0 virtio,bridge={{ uplink }} --ipconfig0 ip=dhcp
+        --cicustom user=lab-ip-disks:snippets/lab-ip-guest.yml --ide2 lab-ip-disks:cloudinit
+      args:
+        creates: /etc/pve/qemu-server/9251.conf
+
+- name: Finish provisioning the lab VM
+  vars:
+    vm_config: "{{ config.stdout | from_json }}"
+  when: not ansible_check_mode
+  block:
+    - name: Read VM configuration
+      ansible.builtin.command: pvesh get /nodes/{{ ansible_facts.hostname }}/qemu/9251/config --output-format json
+      register: config
+      changed_when: false
+
+    - name: Refuse unrelated VMs and unexpected boot disks
+      ansible.builtin.assert:
+        that:
+          - vm_config.description | default('') | trim == 'lab-ip-managed'
+          - vm_config.boot == 'order=scsi0'
+          - vm_config.scsi0 is match('^lab-ip-disks:9251/.*[.]qcow2(,|$)')
+          - vm_config.keys() | select('match', '^net[0-9]+$') | difference(['net0']) | length == 0
+          - vm_config.net0 is undefined or vm_config.cicustom | default('') == 'user=lab-ip-disks:snippets/lab-ip-guest.yml'
+        quiet: true
+
+    - name: Finish first boot while the VM has network access
+      when: vm_config.net0 is defined
+      block:
+        - name: Wait for cloud-init to install the guest agent and application
+          ansible.builtin.import_tasks: start-and-check.yml
+
+        - name: Shut down before removing the provisioning devices
+          ansible.builtin.command: qm shutdown 9251 --timeout 60
+          changed_when: true
+
+        - name: Disconnect the NIC and cloud-init drive
+          ansible.builtin.command: qm set 9251 --delete net0,ipconfig0,cicustom,ide2
+          changed_when: true
+
+    - name: Ensure the isolated VM is running and healthy
+      ansible.builtin.import_tasks: start-and-check.yml

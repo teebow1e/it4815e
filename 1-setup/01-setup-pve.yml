@@ -1,0 +1,79 @@
+---
+- name: Prepare Proxmox VE and the Alpine lab
+  hosts: pve
+  gather_subset: ['!all', min]
+  vars:
+    lab_root: /var/lib/lab-ip
+    use_pbs: true
+    run_setup: true
+    uplink: vmbr0
+
+  tasks:
+    - name: Read Proxmox storage configuration
+      ansible.builtin.command: pvesh get /storage --output-format json
+      register: storage
+      changed_when: false
+      check_mode: false
+
+    - name: Check the OS before changing Bookworm repositories
+      ansible.builtin.assert:
+        that: ansible_facts.distribution_release == 'bookworm'
+        fail_msg: This lab targets Proxmox VE 8 on Debian 12.
+        quiet: true
+
+    - name: Find PVE 8 enterprise repository files
+      ansible.builtin.find:
+        paths: /etc/apt/sources.list.d
+        patterns: [pve-enterprise.list, ceph.list]
+      register: repos
+
+    - name: Disable enterprise subscriptions
+      ansible.builtin.replace:
+        path: "{{ item.path }}"
+        regexp: '^([ \t]*deb[ \t]+.*enterprise\.proxmox\.com/.*)$'
+        replace: '# \1'
+      loop: "{{ repos.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Enable the PVE 8 no-subscription repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/pve-no-subscription.list
+        content: "deb http://download.proxmox.com/debian/pve bookworm pve-no-subscription\n"
+        mode: "0644"
+
+    - name: Read the node timezone
+      ansible.builtin.command: timedatectl show -p Timezone --value
+      register: timezone
+      changed_when: false
+      check_mode: false
+
+    - name: Set the node timezone
+      ansible.builtin.command: timedatectl set-timezone Asia/Ho_Chi_Minh
+      when: timezone.stdout != 'Asia/Ho_Chi_Minh'
+      changed_when: true
+
+    - name: Prepare private lab directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ lab_root }}"
+        - "{{ lab_root }}/cache"
+        - "{{ lab_root }}/storage/snippets"
+
+    - name: Register the lab disk and snippet storage
+      ansible.builtin.command: >-
+        pvesm add dir lab-ip-disks --path {{ lab_root }}/storage
+        --content images,snippets --nodes {{ ansible_facts.hostname }}
+      changed_when: true
+      when: "'lab-ip-disks' not in (storage.stdout | from_json | map(attribute='storage'))"
+
+    - name: Connect PVE to the backup server
+      ansible.builtin.import_tasks: tasks/pbs-storage.yml
+      when: use_pbs | bool
+
+    - name: Provision and verify VM 9251
+      ansible.builtin.import_tasks: tasks/alpine.yml
+      when: run_setup | bool
