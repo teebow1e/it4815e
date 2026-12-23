@@ -1,0 +1,16 @@
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.xdv
+*.run.xml
+*.bcf
+*.nav
+*.snm
+*.toc
+*.vrb
+_minted*/
+*-blx.bib
