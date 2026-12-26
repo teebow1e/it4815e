@@ -1,0 +1,100 @@
+\section*{CHAPTER 5. ATTACK AND RECOVERY}
+\addcontentsline{toc}{section}{\numberline{}CHAPTER 5. ATTACK AND RECOVERY}
+\setcounter{section}{5}
+\setcounter{subsection}{0}
+\setcounter{figure}{0}
+\setcounter{table}{0}
+
+\subsection{Scenario}
+In the scenario an attacker gets root on the Proxmox node. In real life this could happen through a phished admin, and in our demo it happens through CVE-2023-54391. The attacker opens the node shell, runs a script that destroys every VM disk and leaves a ransom banner, and then the admin has to get the service back from PBS. Figure~\ref{fig:5.1} shows the six steps of the demo. Steps 1, 2 and 5 are done on the PVE dashboard.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.92\linewidth]{Figures/fig_scenario.png}
+\caption{The six steps of the demo}\label{fig:5.1}
+\end{figure}
+
+\subsection{Entry point: CVE-2023-54391}
+The facts below come from the Proxmox advisory \cite{psa2026} and the NVD record \cite{nvd54391}. The login call \code{POST /access/ticket} skips the password check when the request contains any value in \code{tfa-challenge}, a parameter that is meant only for users with two-factor login. As a result the attacker can log in as any enabled user without two-factor login, including \code{root@pam}, and gets the API and the node shell. No account is needed, only network access to port 8006.
+
+The affected versions are \code{libpve-access-control} below 8.0.4, which means PVE 7.x and the first PVE 8.0 builds, all of them end of life. NVD lists a CVSS score of 9.8 (version 3.1) and 9.3 (version 4.0). The CVE was published on 2026-09-01 together with the advisory, which reports attacks in the wild. It only gives root access and contains no ransomware, so deploying a wiper is the next step of the attacker, and that step is what the backups have to survive. Forum posts describe ransomware on exposed PVE 7 hosts, but Proxmox has not connected those cases to this CVE.
+
+\subsection{Normal state and backup}\label{sec:backup}
+Before the attack VM \code{9251} is running and its console works. The admin takes a snapshot backup to PBS from the PVE dashboard. On the Backup tab of VM \code{9251} the admin clicks Backup now, chooses the storage \code{lab-pbs} and the mode Snapshot, and clicks Backup (Figure~\ref{fig:5.dash}).
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.46\linewidth]{Figures/dashboard_backup.png}
+\caption{Backup of VM 9251 to lab-pbs on the PVE dashboard}\label{fig:5.dash}
+\end{figure}
+
+When the backup is finished, the new snapshot is listed on the same tab (Figure~\ref{fig:5.list}). It has the note \code{lab-ip-alpine - backup alpine VM}, which we use as the label for classification.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.62\linewidth]{Figures/dashboard_backup_list.png}
+\caption{The new snapshot on the Backup tab of VM 9251}\label{fig:5.list}
+\end{figure}
+
+The same backup can be started from the command line:
+{\small
+\begin{verbatim}
+vzdump 9251 --storage lab-pbs --mode snapshot
+\end{verbatim}}
+To show the RPO we can also add a row after the backup with \code{lab-ip-app post-backup}.
+
+\subsection{The attack}
+The attack has two parts. First we run the exploit against the node and get the root shell, as described above. From that shell we run the script \code{simulated-rans.sh}, which does four things:
+\begin{enumerate}
+\item It stops every VM on the node.
+\item It writes zeros over the first 2~MiB of every VM disk and skips CD-ROM drives. The QCOW2 header is in this area, so the image cannot be opened any more. We only write 2~MiB because it is fast and still enough to stop the boot.
+\item It adds a ransom banner to the \code{.bashrc} file of root and to a startup script in the system profile folder, so the banner appears in SSH sessions and in the dashboard shell.
+\item It writes a ransom note in the home folder of root.
+\end{enumerate}
+Figure~\ref{fig:5.run} shows the script running as root on the PVE node, where we saved it under the name \code{malware.sh}.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.62\linewidth]{Figures/attack_run.png}
+\caption{Running the wiper script on the PVE node}\label{fig:5.run}
+\end{figure}
+
+The script never touches PBS. When the admin then tries to start VM \code{9251} the start fails with the error ``QEMU exited with code 1'', because the disk header is gone (Figure~\ref{fig:5.3}), and the node shell shows the ransom banner (Figure~\ref{fig:5.banner}). In PBS the snapshot from before the attack is still there.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.7\linewidth]{Figures/start_failed.png}
+\caption{The Start task of VM 9251 fails after the attack}\label{fig:5.3}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.5\linewidth]{Figures/ransom_banner.png}
+\caption{The ransom banner in the node shell of PVE}\label{fig:5.banner}
+\end{figure}
+
+\subsection{Recovery}
+The admin restores the newest snapshot over the wiped VM on the PVE dashboard. We also have the script \code{restore-from-pbs.sh}, which does the same on the command line, as root on the PVE node, and also cleans up the host. It first finds the newest \code{lab-pbs} backup of VM \code{9251} with \code{pvesm list} and stops the VM if it is still running. Then it restores the backup over the wiped VM with \code{qmrestore} and the option \code{-{}-force}. It removes the banner file, the ransom note and, if it can, the banner in the \code{.bashrc} file of root. At the end it starts the VM and calls \code{lab-ip-app inspect} through the Guest Agent every 2 seconds, at most 60 times, until the output contains \code{LAB\_IP\_HTTP\_OK}.
+
+\subsection{Checks after recovery}
+Table~\ref{tab:5.2} lists what we check after the restore and the result we expect. The main proof is that the data can be read normally. The optional \code{post-backup} row must be missing now, because it was written after the backup; this is the RPO.
+
+{\small
+\begin{longtable}{|P{0.34}|P{0.34}|P{0.32}|}
+\caption{Checks after the restore}\label{tab:5.2}\\
+\hline
+\rowcolor{hdrblue} \hd{Check} & \hd{Expected result} & \hd{Where to see it} \\ \hline
+\endfirsthead
+\hline
+\rowcolor{hdrblue} \hd{Check} & \hd{Expected result} & \hd{Where to see it} \\ \hline
+\endhead
+Snapshot still in PBS & Present & PBS web interface \\ \hline
+VM starts & Running, console works & PVE web interface \\ \hline
+HTTP health check & \code{LAB\_IP\_HTTP\_OK} & Output of \code{inspect} \\ \hline
+\code{PRAGMA integrity\_check} on \code{app.db} & \code{ok} \cite{sqlitepragma} & Output of \code{inspect} \\ \hline
+Row \code{pre-backup} & Present & Output of \code{inspect} \\ \hline
+Row \code{post-backup} (optional) & Absent & Output of \code{inspect} \\ \hline
+\end{longtable}}
+
+\subsection{Why the backups survived}
+The attacker had root on PVE but not on PBS. The token on PVE can create new snapshots but cannot delete or change old ones, and PBS never overwrites an existing chunk, so the snapshot from before the attack stayed intact, as long as the PBS credentials stay out of reach (Chapter~7).

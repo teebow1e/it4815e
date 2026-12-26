@@ -1,0 +1,22 @@
+\section*{CHAPTER 1. INTRODUCTION}
+\addcontentsline{toc}{section}{\numberline{}CHAPTER 1. INTRODUCTION}
+\setcounter{section}{1}
+\setcounter{subsection}{0}
+\setcounter{figure}{0}
+\setcounter{table}{0}
+
+\subsection{Background}
+In recent years more organizations have started to run their own hypervisors. One reason is that Broadcom bought VMware in 2023 and changed its licences to subscriptions, so many teams began to look at open-source options such as Proxmox VE. The downside is that a team who runs its own hypervisor also has to take care of its own backups, because no vendor does it for them.
+
+Prevention does not always work. An admin can be phished, or the login system of the hypervisor itself can have a bug, and there are real examples of both. In 2023 the ESXiArgs campaign used an old ESXi flaw (CVE-2021-21974) to encrypt many VMs, and Rapid7 wrote that the only full way to recover was from operational backups \cite{rapid7esxiargs}. In 2024 ransomware groups used CVE-2024-37085 to get admin rights on ESXi hosts that were joined to Active Directory and then encrypted the VMs \cite{msft37085}. More recently, CVE-2023-54391 allows anyone to log in to an old Proxmox VE 7 host as \code{root@pam} without knowing the password \cite{psa2026}.
+
+In all these cases the attacker reaches the management layer, and whoever controls it controls every VM on the host. For this reason the backups cannot depend on the same host. They have to be stored on another server with separate accounts, so that a compromised hypervisor cannot reach them.
+
+\subsection{Topic and goals}
+This report is for IT4815E, topic 16 of group B, and the topic is Proxmox Backup Server (PBS) itself, which we study as a centralized backup and disaster recovery solution. Our goals are to explain how PBS stores, protects and restores data, and to compare it with other backup tools. We also build a lab that can be rebuilt from code, with a Proxmox VE node, a PBS server and a small Alpine Linux VM that has an SQLite database. In the lab we run a simulated attack that wipes every VM disk on the node, restore the VM from PBS and check that the server and its database work again. At the end we compare the lab with the backup clauses of TCVN 11930:2017 at level 3 and list what is still missing.
+
+\subsection{Terms used in this report}
+RPO (recovery point objective) is the amount of data we accept to lose, which means the time between the last backup and the incident. RTO (recovery time objective) is how long the service stays down before it works again. We also need to separate a few words that are often mixed up. A backup is an independent copy with a time stamp and a retention rule. A storage snapshot lives on the same storage as the data, so it is lost together with the disk. Replication copies changes almost immediately, which means that a deletion or an encryption at the source spreads to the copy too. Because a backup is only useful if it can be restored, we test the restore and not only the backup.
+
+\subsection{Scope of the demo}
+In the demo we run the exploit of CVE-2023-54391 ourselves against our own Proxmox node, which gives us a root shell without the correct password. From that shell we run a wiper that destroys the VM disks. Everything happens on an isolated lab network, and we never aim the exploit at any other host. Patching, forensics, real ransomware and a company-wide backup policy are outside the scope of this report.

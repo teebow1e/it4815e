@@ -1,0 +1,55 @@
+\section*{CHAPTER 6. MAPPING TO TCVN 11930:2017}
+\addcontentsline{toc}{section}{\numberline{}CHAPTER 6. MAPPING TO TCVN 11930:2017}
+\setcounter{section}{6}
+\setcounter{subsection}{0}
+\setcounter{figure}{0}
+\setcounter{table}{0}
+
+\subsection{How the standard is built}
+TCVN 11930:2017 sets the basic security requirements for information systems \cite{tcvn11930}. It defines five security levels, where clause 5 is level 1, clause 6 is level 2, clause 7 is level 3 and so on. Inside each clause, \code{x.1} holds the management requirements and \code{x.2} holds the technical ones. The backup rules are in the data clauses (\code{x.2.4}) and in the data management clause (\code{x.1.5.3}), and Table~\ref{tab:6.1} shows how they grow with the level.
+
+{\small
+\begin{longtable}{|P{0.08}|P{0.20}|P{0.72}|}
+\caption{Backup requirements by level}\label{tab:6.1}\\
+\hline
+\rowcolor{hdrblue} \hd{Level} & \hd{Clauses} & \hd{Requirement} \\ \hline
+\endfirsthead
+\hline
+\rowcolor{hdrblue} \hd{Level} & \hd{Clauses} & \hd{Requirement} \\ \hline
+\endhead
+1 & 5.1.5.3, 5.2.4.1 & Have a plan to back up important data and system settings, and do it \\ \hline
+2 & 6.1.5.3, 6.2.4.1, 6.2.4.2 & Add a backup and recovery policy. Back up settings, server OS, databases and business data regularly. Store non-public data encrypted \\ \hline
+3 & 7.2.4.3 a--c & Back up settings, OS, databases and data. Classify data and label it by group. Use an independent storage system for backups \\ \hline
+4 & 8.2.4.3 a--d & Level 3, plus a highly available backup that allows hot restore \\ \hline
+5 & 9.2.4.3 a--e & Level 4, plus a copy in another place, and at least two network links between the main and backup systems \\ \hline
+\end{longtable}}
+
+The topic does not name a level. A server with a business database in a company or an agency often falls in level 2 or 3, and we chose level 3. It is the first level that asks for labelled data and for a backup system that is independent of production, which is where PBS shows its value. Levels 4 and 5 appear in our table as gaps.
+
+\subsection{Mapping table}
+Table~\ref{tab:6.2} maps each clause to what we configured. The status is one of Done, Partial, Not done, or Beyond for a clause that belongs to level 4 or 5.
+
+{\footnotesize
+\begin{longtable}{|P{0.14}|P{0.09}|P{0.31}|P{0.46}|}
+\caption{TCVN 11930:2017 level 3 against the lab}\label{tab:6.2}\\
+\hline
+\rowcolor{hdrblue} \hd{Clause} & \hd{Status} & \hd{The standard asks} & \hd{What we have} \\ \hline
+\endfirsthead
+\hline
+\rowcolor{hdrblue} \hd{Clause} & \hd{Status} & \hd{The standard asks} & \hd{What we have} \\ \hline
+\endhead
+7.2.4.3 a & Done & Back up settings, OS, database and business data & A whole VM is backed up from the dashboard or with \code{vzdump} \\ \hline
+7.2.4.3 b & Done & Label and classify stored data & Backups are grouped as \code{vm/9251}. A note on the snapshot records the class \\ \hline
+7.2.4.3 c & Done & Keep backups on a separate storage system & PBS runs in its own VM (\code{.175}) with its own datastore \code{lab-ip}, apart from the PVE node \\ \hline
+7.2.1.1 b & Done & Manage backups centrally & One PBS datastore can serve every PVE node \\ \hline
+7.1.5.8 h & Done & Practise incident response regularly & The demo uses a simulated wiper to create a data-loss incident, then restores the data successfully. Regular drills are still on the roadmap \\ \hline
+7.2.4.1 & Partial & Keep a checksum with important data & Every chunk has a SHA-256. We have not set up a scheduled verify job \\ \hline
+7.2.2.1--2 & Partial & Control who can log in and manage servers & A dedicated user and token, limited to one datastore, HTTPS only. Two-factor login is off \\ \hline
+7.2.2.3 & Partial & Keep logs and synchronized time for at least 3 months & PBS task log and the system journal. The playbook sets the time zone \\ \hline
+7.2.4.2 & Not done & Store data encrypted with a strong algorithm & TLS protects data in transit. We have not turned on the AES-256-GCM client key \\ \hline
+7.1.5.3 a--b & Not done & Have a backup and restore policy; back up regularly & No backup, prune or verify schedule yet. The demo backup is run by hand \\ \hline
+8.2.4.3 d, 9.2.4.3 đ, e & Beyond & Hot restore, an off-site copy, two links & Remote sync, tape and live restore are not built \\ \hline
+\end{longtable}}
+
+\subsection{Summary and remaining gaps}
+Of the ten level 3 rows, five are done, three are partial and two are not done. Four gaps matter most. The first is that we have no scheduled backup, prune, GC or verify job, and these jobs would also produce the log entries that clauses 7.1.5.3 and 7.2.4.1 ask for. The second is that client-side encryption is off, and when we turn it on we also have to keep the key away from PVE (Section~\ref{sec:pverisk}). The third is independence. We have one PBS in the same lab network, which is a separate system but not a separate site, and a second PBS with sync would close this gap and move the lab toward levels 4 and 5. The last one is access, where two-factor login and a firewall rule for port 8006 would also block CVE-2023-54391.

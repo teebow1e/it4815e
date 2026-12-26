@@ -1,0 +1,114 @@
+\section*{CHAPTER 4. THE LAB}
+\addcontentsline{toc}{section}{\numberline{}CHAPTER 4. THE LAB}
+\setcounter{section}{4}
+\setcounter{subsection}{0}
+\setcounter{figure}{0}
+\setcounter{table}{0}
+
+\subsection{Topology}
+Figure~\ref{fig:4.1} shows the lab, an isolated network with four roles. The Proxmox VE node runs the workload and the PBS server is the backup target. A control machine runs Ansible. We installed both servers by hand from the ISO images, since Ansible does not install an operating system and only configures hosts that are already running. After the installation is finished, Ansible takes over and completes the deployment of the lab. Table~\ref{tab:4.1} lists the components.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\linewidth]{Figures/fig5_lab_topology.png}
+\caption{Lab topology}\label{fig:4.1}
+\end{figure}
+
+{\small
+\begin{longtable}{|P{0.19}|P{0.23}|P{0.58}|}
+\caption{Lab components}\label{tab:4.1}\\
+\hline
+\rowcolor{hdrblue} \hd{Component} & \hd{Address / ID} & \hd{Details} \\ \hline
+\endfirsthead
+\hline
+\rowcolor{hdrblue} \hd{Component} & \hd{Address / ID} & \hd{Details} \\ \hline
+\endhead
+Control machine & Any host with \code{uv} & Runs Ansible over SSH as \code{root} \\ \hline
+PVE node & \code{192.168.15.174} & Proxmox VE 8.0.3 (Debian 12 ``bookworm''). Storages \code{lab-ip-disks} (directory) and \code{lab-pbs} (type PBS) \\ \hline
+PBS server & \code{192.168.15.175} & Proxmox Backup Server 4. Datastore \code{lab-ip}, user \code{lab-ip@pbs}, token \code{lab-ip@pbs!pve} \\ \hline
+Workload VM & VM \code{9251}, \code{lab-ip-alpine} & Alpine Linux cloud image, 512~MB RAM, 1 core, QCOW2 disk on \code{lab-ip-disks} \\ \hline
+\end{longtable}}
+
+\subsection{Setup with Ansible}
+One command builds the lab on the two installed hosts:
+{\small
+\begin{verbatim}
+uvx --from ansible-core ansible-playbook -i inventory.ini site.yml -k
+\end{verbatim}}
+Figure~\ref{fig:4.2} shows the start of this run.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.78\linewidth]{Figures/ansible_run.png}
+\caption{Running the Ansible playbook for the lab}\label{fig:4.2}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\begin{minipage}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{Figures/playbook_pbs.png}
+\caption{Tasks of 00-setup-pbs.yml}\label{fig:4.3}
+\end{minipage}\hfill
+\begin{minipage}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{Figures/playbook_pve.png}
+\caption{Tasks of 01-setup-pve.yml}\label{fig:4.4}
+\end{minipage}
+\end{figure}
+
+The playbook \code{site.yml} runs two playbooks in order. The first one, \code{00-setup-pbs.yml}, runs on the PBS server. Its tasks are shown in Figure~\ref{fig:4.3}, and it does the following:
+\begin{enumerate}
+\item It lists the datastores and stops if a datastore with the same name points to another path.
+\item It creates the datastore \code{lab-ip} in a folder on the PBS server.
+\item It creates the user \code{lab-ip@pbs} in the PBS realm, so this user has no shell.
+\item It creates the API token \code{lab-ip@pbs!pve}. PBS shows the secret only once, so the playbook saves it in a temporary file with mode 0600.
+\item It gives the role \code{DatastoreBackup} on the datastore \code{lab-ip} to both the user and the token, because a token is its own principal and needs its own permission.
+\end{enumerate}
+The second one, \code{01-setup-pve.yml}, runs on the PVE node. Its tasks are shown in Figure~\ref{fig:4.4}, and it does the following:
+\begin{enumerate}
+\item It checks that the host runs Debian bookworm.
+\item It turns off the enterprise repository, turns on the no-subscription repository and sets the time zone \code{Asia/Ho\_Chi\_Minh}.
+\item It adds the storage \code{lab-ip-disks}.
+\item It reads the PBS certificate fingerprint over SSH and adds the storage \code{lab-pbs} with \code{pvesm add pbs}. The token secret is passed on standard input, so it never appears in a command line or a log. After that the playbook checks that the storage is active and deletes the secret file on PBS.
+\item It creates the Alpine VM, described in the next section.
+\end{enumerate}
+Nobody has to copy a secret or a fingerprint by hand. Every step checks the current state first, so a second run reports \code{changed=0}, and all settings are kept in Git. We used Ansible and not docker-compose because PVE and PBS are operating systems that need KVM and real disks.
+
+\subsection{The workload VM}
+The playbook downloads the Alpine cloud image \cite{alpinecloud} and creates VM \code{9251} with the QEMU Guest Agent turned on and a serial console. Cloud-init installs SQLite and the guest agent, starts an HTTP service on port 8080 and loads some sample data. For this first boot the VM needs DHCP, DNS and Internet access through \code{vmbr0}. When the first boot works, the playbook removes the network card and the cloud-init drive and restarts the VM. After that the VM can only be reached through the Guest Agent and the serial console (\code{qm terminal 9251}). We did this because the attack scenario has to stay inside a lab, and a VM without a network card cannot reach anything else.
+
+The database is the file \code{app.db} inside the VM, with three tables called \code{orders} (the control table), \code{catalog} and \code{customers}. The tool \code{lab-ip-app} manages it, and Table~\ref{tab:4.2} shows its commands.
+
+{\small
+\begin{longtable}{|P{0.20}|P{0.80}|}
+\caption{Commands of the sample application}\label{tab:4.2}\\
+\hline
+\rowcolor{hdrblue} \hd{Command} & \hd{What it does} \\ \hline
+\endfirsthead
+\hline
+\rowcolor{hdrblue} \hd{Command} & \hd{What it does} \\ \hline
+\endhead
+\code{init} & Creates the tables and loads sample data, including the row \code{pre-backup} in \code{orders} \\ \hline
+\code{checkpoint} & Deletes the row \code{post-backup} and copies the database to \code{checkpoint.db} with \code{.backup} \\ \hline
+\code{post-backup} & Adds the row \code{post-backup}, which stands for a transaction made after the backup \\ \hline
+\code{inspect} & Prints the Alpine release, the SHA-256 of \code{app.conf}, the rows of \code{orders}, the result of \code{PRAGMA integrity\_check} and the answer of the HTTP health check \\ \hline
+\code{restore-db} & Checks the database, restores it from \code{checkpoint.db} with \code{.restore} and checks it again. This is a recovery at database level, separate from PBS \\ \hline
+\end{longtable}}
+
+The HTTP health check returns \code{LAB\_IP\_HTTP\_OK} when the row \code{pre-backup} in \code{orders} has the value \code{Alpine}, so one call to \code{inspect} tells us if the VM, the service and the data all work.
+Figure~\ref{fig:4.5} shows the table \code{customers} on the console of the VM, and Figure~\ref{fig:4.6} shows the output of \code{inspect} on the working VM, which ends with \code{ok} and \code{LAB\_IP\_HTTP\_OK}.
+
+\begin{figure}[!htbp]
+\centering
+\begin{minipage}[b]{0.38\linewidth}
+\centering
+\includegraphics[width=\linewidth]{Figures/db_customers.png}
+\caption{Table customers in the sample database}\label{fig:4.5}
+\end{minipage}\hfill
+\begin{minipage}[b]{0.58\linewidth}
+\centering
+\includegraphics[width=\linewidth]{Figures/db_inspect.png}
+\caption{Output of lab-ip-app inspect}\label{fig:4.6}
+\end{minipage}
+\end{figure}

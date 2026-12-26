@@ -1,0 +1,48 @@
+\section*{CHAPTER 7. LIMITS AND NEXT STEPS}
+\addcontentsline{toc}{section}{\numberline{}CHAPTER 7. LIMITS AND NEXT STEPS}
+\setcounter{section}{7}
+\setcounter{subsection}{0}
+\setcounter{figure}{0}
+\setcounter{table}{0}
+
+\subsection{Limits of PBS}
+Table~\ref{tab:7.1} lists the limits we found, and how to reduce each one.
+
+{\footnotesize
+\begin{longtable}{|P{0.20}|P{0.40}|P{0.40}|}
+\caption{Limits of PBS and how to reduce them}\label{tab:7.1}\\
+\hline
+\rowcolor{hdrblue} \hd{Limit} & \hd{Why it matters} & \hd{How to reduce it} \\ \hline
+\endfirsthead
+\hline
+\rowcolor{hdrblue} \hd{Limit} & \hd{Why it matters} & \hd{How to reduce it} \\ \hline
+\endhead
+No true immutability & Protection rests on permissions. Someone with a PBS admin account or root on the PBS host can delete the data. A protected snapshot blocks prune and manual delete, but an admin can switch the flag off & Separate accounts for PVE and PBS. A pull sync to a second PBS that keeps removed snapshots. WORM tape \\ \hline
+Proxmox-centred & Best for PVE VMs and Linux files. No native agent for VMware, Hyper-V or SaaS & Use Bareos or a commercial suite for mixed systems \\ \hline
+Not application-aware & The Guest Agent freeze gives file-system consistency only & Pre- and post-backup hooks, or logical dumps such as \code{sqlite3 .backup} \\ \hline
+You manage the keys & A lost client key means lost data. Different keys do not deduplicate together. The server cannot check plaintext & RSA master key stored offline. A written key recovery procedure \\ \hline
+Poisoned restore points & A backup taken after the attack stores the wiped VM. A client can also create many junk snapshots so that prune drops the good ones & Protected snapshots. Retention by day, week and month, not only \code{keep-last}. Restore tests before trusting the latest snapshot \\ \hline
+Slow restore and space reclaim & A restore reads many small chunks, which means random I/O. Space comes back only after GC and its 24 h 5 min wait & SSD or ZFS metadata devices. Schedule GC and prune on the server \\ \hline
+\end{longtable}}
+
+\subsection{What an attacker with root on PVE can do to PBS}\label{sec:pverisk}
+The token on PVE has limited rights, but it is not harmless. An attacker with root on PVE can read the token, and with it the attacker can create new backups, including junk ones, and read and restore the backups that this token owns, which exposes the data if it is not encrypted. The attacker still cannot delete or change older snapshots. If we turn on client-side encryption but keep the key on PVE, then root on PVE also gets the key, so encryption alone only protects against someone who has access to PBS but not to PVE. The key or the master key has to be kept offline.
+
+\subsection{Limits of our lab}
+The lab has one PBS, with no off-site copy and no tape, so it does not meet the 3-2-1 rule (three copies, two media types, one off-site) and it is below levels 4 and 5 of the standard. Client-side encryption, scheduled backups, prune, GC and verify are also not set up yet. The data is tiny, so it tells us nothing about real speed, deduplication or RTO, and we have not tested a server database such as PostgreSQL. The wiper is only a simulation that does not encrypt, and we did not test an attacker who holds PBS credentials.
+
+\subsection{Next steps}
+These are the things we plan to do next, in this order:
+\begin{enumerate}
+\item Add a scheduled backup job, a prune job and a verify job with Ansible.
+\item Create a client-side AES-256-GCM key and an offline master key.
+\item Add a second PBS with a pull sync that does not remove snapshots deleted at the source.
+\item Run a restore test to a \emph{new} VM ID on a schedule, and time it to get the RTO.
+\item Turn on two-factor login and email alerts for failed jobs.
+\item Make the restore script pick a known good snapshot.
+\end{enumerate}
+
+\subsection{Conclusion}
+We built a lab from code, with a Proxmox VE node, a PBS server and a small Alpine VM with an SQLite database. The VM was backed up to PBS with a token that can only create backups, then a simulated wiper destroyed every VM disk on the node. The old snapshot was still in PBS, and the restore script brought the VM back with a working service and database, while the row written after the backup was gone, which shows the RPO.
+
+PBS keeps the backup side simple, with only two parts and snapshots that restore on their own. It does not make a backup safe by itself, though, and the lab still needs encryption, an off-site copy, scheduled jobs and regular restore tests. Against level 3 of TCVN 11930:2017 the lab has five clauses done, three partial and two not done.

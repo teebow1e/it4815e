@@ -1,0 +1,32 @@
+\section*{CHAPTER 3. PBS COMPARED WITH OTHER TOOLS}
+\addcontentsline{toc}{section}{\numberline{}CHAPTER 3. PBS COMPARED WITH OTHER TOOLS}
+\setcounter{section}{3}
+\setcounter{subsection}{0}
+\setcounter{figure}{0}
+\setcounter{table}{0}
+
+\subsection{The options}
+We compare PBS with three other options. The first is scripts, for example \code{rsync} or \code{tar} with cron, or \code{vzdump} to a directory or an NFS share. Every \code{vzdump} run writes one full archive (\code{.vma.zst}) with no deduplication or verify. The second is Bareos, an open-source tool for mixed environments. A job needs four parts: a Director for scheduling, a File Daemon on each client, a Storage Daemon that writes to disk or tape, and a PostgreSQL catalog \cite{bareosdocs}. The third is a commercial suite of the Veeam type, which covers almost everything and has immutable repositories and automatic restore tests, but needs a paid licence.
+
+\subsection{Comparison}
+Table~\ref{tab:3.1} sets PBS against the three options. PBS has fewer parts and no catalog database.
+
+{\footnotesize
+\begin{longtable}{|P{0.15}|P{0.21}|P{0.21}|P{0.19}|P{0.24}|}
+\caption{PBS compared with other backup options}\label{tab:3.1}\\
+\hline
+\rowcolor{hdrblue} \hd{} & \hd{PBS} & \hd{Bareos} & \hd{Scripts} & \hd{Commercial} \\ \hline
+\endfirsthead
+\hline
+\rowcolor{hdrblue} \hd{} & \hd{PBS} & \hd{Bareos} & \hd{Scripts} & \hd{Commercial} \\ \hline
+\endhead
+Setup & Two parts: client and server & Four parts, including a database & Only scripts & Server, agents and proxies \\ \hline
+Disk space & Each chunk stored once & Full plus incremental copies & Copies of changed files, or full archives & Block-level deduplication \\ \hline
+Restore & Any snapshot restores on its own & Rebuilt from a Full and its incrementals & Manual & Wizard and automatic test restores \\ \hline
+Works with & Proxmox VMs and Linux files & Many systems, through plugins & Anything you script & Almost everything \\ \hline
+Ransomware & Create-only token, off-site sync & Depends on the storage setup & Nothing built in & Immutable repository \\ \hline
+Cost & Free & Free core, paid support & Free, but costs admin time & Paid licence \\ \hline
+\end{longtable}}
+
+\vspace{6pt}
+For a Proxmox lab PBS is the simplest option, since it is built into PVE, deduplicates by chunk and is free. Its weak side is the reach, because it has no native agent for VMware, Hyper-V or SaaS data, so Bareos or a commercial suite is better for mixed systems.

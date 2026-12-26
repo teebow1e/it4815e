@@ -1,0 +1,48 @@
+\section*{CHAPTER 2. HOW PROXMOX BACKUP SERVER WORKS}
+\addcontentsline{toc}{section}{\numberline{}CHAPTER 2. HOW PROXMOX BACKUP SERVER WORKS}
+\setcounter{section}{2}
+\setcounter{subsection}{0}
+\setcounter{figure}{0}
+\setcounter{table}{0}
+
+\subsection{Overview}
+PBS is a client--server backup system for Proxmox VE (VMs and containers) and for Linux hosts. The code is open source (AGPL v3) and written in Rust, except for the web interface, and there is no artificial limit on the number of datastores or on the size of a backup \cite{pbsdocs}. PBS splits the data into chunks and names each chunk by its SHA-256 hash, so a chunk that already exists is only stored once. The chunks are compressed with \code{zstd}, all traffic uses TLS, and the client can also encrypt the data with AES-256-GCM before it is sent. On the server side there are verify jobs to check the stored data, and for extra copies PBS supports sync jobs to a remote PBS, tape backup and S3-compatible storage.
+
+\subsection{Architecture}
+Figure~\ref{fig:2.1} shows the parts of the system and how they talk to each other. On the PVE side, the \code{vzdump} tool starts and controls the backup, while the QEMU process of the VM reads the disk and uploads only the blocks that changed \cite{pveadmin}. On the PBS side, a daemon listens on HTTPS port 8007 and manages the datastores, users, API tokens and permissions. The same server also runs the maintenance jobs \cite{pbstech}.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.72\linewidth]{Figures/fig1_architecture.png}
+\caption{Backup architecture: PVE client, trust boundary and PBS server}\label{fig:2.1}
+\end{figure}
+
+PVE trusts PBS because of three things: TLS on port 8007, an API token, and the fingerprint of the PBS certificate, which is saved in the storage settings of PVE. If the certificate changes, PVE refuses to connect.
+
+\subsection{Datastore, groups and snapshots}
+A datastore is a directory on the PBS server. Inside there is a folder \code{.chunks/} with 65\,536 sub-folders, where each chunk is stored under the first four hex digits of its hash, and one folder for every backup group. A backup group is made of a type and an ID, for example \code{vm/9251}, and a snapshot is a group plus a time stamp.
+
+A snapshot is only a small folder. It holds the manifest \code{index.json.blob}, the VM settings \code{qemu-server.conf.blob} and one index file for each disk, such as \code{drive-scsi0.img.fidx}. The real data lives in the chunks. An index file is just an ordered list of chunk hashes, so to rebuild a disk PBS reads the chunks in the order of that list.
+
+\subsection{Chunks and the backup pipeline}
+Figure~\ref{fig:2.3} shows the path from the disk to the datastore. VM disks are cut into fixed chunks of 4~MiB and described by a \code{.fidx} index. For file backups PBS uses chunks of variable size, found with a rolling hash (a Buzhash variant), and the index is a \code{.didx} file. Files need variable chunks because inserting a few bytes would shift everything after it and change every fixed chunk \cite{pbstech}.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.68\linewidth]{Figures/fig2_pipeline.png}
+\caption{Backup pipeline: chunk, hash, deduplicate, pack, store}\label{fig:2.3}
+\end{figure}
+
+A backup follows the five steps of the figure: chunk, hash, deduplicate, pack and store. In more detail, the client first opens a session over HTTPS with its API token, and if the group already has a snapshot it downloads the list of chunks of that snapshot. Then it reads the data, cuts it into chunks and computes the hashes. When the server already has a chunk the client sends only the hash, and when the chunk is new it compresses it, encrypts it if encryption is on, and sends it together with the hash. For example, if only chunk C changed since Monday, only one chunk is uploaded, but Tuesday's snapshot still lists A, B and the new C and restores as a complete image. At the end the client tells the server that it is finished. If the connection drops before that, the server deletes the unfinished snapshot, so a half-written snapshot never exists.
+
+For a running VM, QEMU also keeps a dirty bitmap of the blocks that were written since the last backup, and PVE reads only those blocks. The bitmap is lost when the VM is stopped, so the next backup has to read the whole disk again, but it still uploads only the chunks that the datastore does not have. The result is that every snapshot lists all of its chunks and can be restored on its own, like a full backup, while only the new chunks are transferred. This is the main difference from classic tools, since there is no chain of backups that can break.
+
+\subsection{Keeping the datastore healthy}
+Three kinds of job run on the PBS server \cite{pbsmaint}. Prune deletes the snapshots that fall outside the retention rule (\code{keep-last}, \code{keep-daily}, \code{keep-weekly} and so on), but it does not free any space. Space is freed by garbage collection (GC), which has two phases. In the mark phase PBS updates the access time of every chunk that an index still uses, and in the sweep phase it deletes the chunks that were not marked and are older than 24 hours and 5 minutes. The extra wait protects the chunks of a running backup. Verify is the third job. It reads the chunks again, computes the hashes and compares them with the index, so it can find bit rot or tampering. The PBS documentation warns that a careful attacker may get past it, so it is only an extra layer.
+
+A snapshot that has been pruned and then swept cannot be recovered from that datastore any more.
+
+\subsection{Security model}
+For integrity, every chunk has a SHA-256 hash and a CRC-32 inside the file, and the manifest lists the digest of every file in the snapshot. For confidentiality, all traffic uses TLS. With client-side encryption (AES-256-GCM) the server stores only ciphertext. The key is created with \code{proxmox-backup-client key create}, and an optional RSA master key kept offline can recover a lost key. If the key is lost the data is lost too, and encrypted chunks made with different keys cannot be deduplicated together.
+
+Access control is based on a path, a user or token and a role, where a path looks like \code{/datastore/<name>}. The role \code{DatastoreBackup} lets a client create backups and read its own backups, and the documentation says that it allows only to create, but not to delete or alter, existing backups \cite{pbsuser}. The best practice is to give each PVE host or cluster its own token with the least rights, and to run prune as a job on PBS so that clients never need delete rights.

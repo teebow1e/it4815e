@@ -1,0 +1,196 @@
+% This template is translated by Trang Nguyen Minh and Hanh Nguyen Hong, from BKIC 611 lab with love <3
+% Content: Centralized backup and recovery of an Alpine Linux server with an SQLite database
+%          using Proxmox Backup Server (English version).
+% Compile with pdfLaTeX (Overleaf: Menu -> Compiler -> pdfLaTeX). Run twice to update the table of contents.
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\documentclass{article} %
+\usepackage[utf8]{inputenc}
+\usepackage[T5]{fontenc} % Vietnamese
+\usepackage[fontsize=13pt]{scrextend} % Set fontsize=13pt
+%\usepackage[paperheight=29.7cm,paperwidth=21cm,right=2cm,left=3cm,top=2cm,bottom=2.5cm]{geometry}% Chuẩn A4, căn lề phải, trái, trên, dưới.
+\usepackage[paperheight=29.7cm,paperwidth=21cm,right=2cm,left=3cm,top=2cm,bottom=2.5cm,twoside]{geometry}% Chuẩn A4, căn lề phải, trái, trên, dưới.
+\usepackage{mathptmx} % Time New Roman
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{tikz}
+\usetikzlibrary{calc}
+\usepackage{indentfirst}
+\renewcommand{\baselinestretch}{1.2} % Line space 1.2
+\setlength{\parskip}{6pt} % Spacing after
+\setlength{\parindent}{1cm} % Set khoảng cách thụt đầu dòng mỗi đoạn
+\usepackage{titlesec}
+\setcounter{secnumdepth}{4} % 4 Heading
+\titlespacing*{\section}{0pt}{0pt}{30pt} % Heading 1
+\titleformat*{\section}{\fontsize{16pt}{19.2pt}\selectfont \bfseries \centering}
+
+\titlespacing*{\subsection}{0pt}{10pt}{0pt} % Heading 2
+\titleformat*{\subsection}{\fontsize{14pt}{16.8pt}\selectfont \bfseries}
+
+\titlespacing*{\subsubsection}{0pt}{10pt}{0pt} % Heading 3
+\titleformat*{\subsubsection}{\fontsize{13pt}{15.6pt}\selectfont \bfseries \itshape}
+
+\titlespacing*{\paragraph}{0pt}{10pt}{0pt} % Heading 4
+\titleformat*{\paragraph}{\fontsize{13pt}{15.6pt}\selectfont \itshape}
+
+\renewcommand{\figurename}{Figure}
+\renewcommand{\thefigure}{\thesection.\arabic{figure}}
+\usepackage{caption}
+\DeclareCaptionFont{captionsize}{\fontsize{12pt}{14.4pt}\selectfont}
+% Same bold 12 pt for the label and the title, "Figure 1.1. Title" / "Table 1.1. Title"
+\captionsetup{font={bf,captionsize},labelsep=period}
+
+\renewcommand{\tablename}{Table}
+\renewcommand{\thetable}{\thesection.\arabic{table}}
+
+\usepackage{multicol,multirow,tabularx}
+\newcolumntype{s}{>{\hsize=.3\hsize}X}
+\newcolumntype{y}{>{\hsize=.4\hsize}X}
+\newcolumntype{d}{>{\hsize=.1\hsize}X}
+\newcolumntype{a}{>{\hsize=1.1\hsize}X}
+\newcolumntype{g}{>{\hsize=5\hsize}X}
+\newcolumntype{C}[1]{>{\hsize=#1\hsize\centering\arraybackslash}X}
+\newcolumntype{R}[1]{>{\hsize=#1\hsize\raggedleft\arraybackslash}X}
+\newcolumntype{L}[1]{>{\hsize=#1\hsize\raggedright\arraybackslash}X}
+\renewcommand{\tabularxcolumn}[1]{>{\small}m{#1}}
+
+\renewcommand{\theequation}{\thesection.\arabic{equation}}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{defn}[theorem]{Defenition}
+\newtheorem{corollary}[theorem]{Corollary}
+\newtheorem{lemma}[theorem]{Lemma}
+
+\usepackage{lipsum} % Thư viện tạo chữ linh tinh.
+\renewcommand{\contentsname}{TABLE OF CONTENTS}
+\renewcommand{\listfigurename}{LIST OF FIGURES}
+\renewcommand{\listtablename}{LIST OF TABLES}
+\renewcommand{\refname}{REFERENCES}
+
+\usepackage[unicode]{hyperref}
+\expandafter\def\expandafter\UrlBreaks\expandafter{\UrlBreaks\do\-\do\_}
+\usepackage{colortbl}
+\definecolor{LightCyan}{rgb}{0.88,1,1}
+\usepackage{forloop}
+\newcounter{loopcntr}
+\newcommand{\rpt}[2][1]{\forloop{loopcntr}{0}{\value{loopcntr}<#1}{#2}}
+
+\usepackage[ddmmyyyy]{datetime}
+\usepackage{amsmath}
+\usepackage{nameref}
+\usepackage{rotating}
+\usepackage{bm}
+\DeclareRobustCommand{\vect}[1]{\bm{#1}}
+\pdfstringdefDisableCommands{%
+  \renewcommand{\vect}[1]{#1}%
+}
+
+% ---------- Added for this report
+\usepackage{array,longtable}
+\usepackage{needspace}
+\definecolor{hdrblue}{HTML}{DCE6F2}
+\captionsetup[table]{position=above,skip=4pt}
+% Long tables: P{width fraction} gives a ragged-right column of that share of the line
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{\dimexpr #1\linewidth - 2\tabcolsep - 1.34\arrayrulewidth\relax}}
+\newcommand{\hd}[1]{\centering\arraybackslash\textbf{#1}} % header cell
+% Inline code / identifiers
+\newcommand{\code}[1]{\texttt{#1}}
+\setlength{\emergencystretch}{3em} % avoid lines overflowing because of long identifiers
+% Placeholder for values that still have to be filled in (highlighted in yellow)
+\newcommand{\fillin}[1]{\colorbox{yellow}{[\ifx\relax#1\relax to be filled\else #1\fi]}}
+% Placeholder frame for a screenshot that has not been inserted yet.
+% Replace \figplaceholder{...} by \includegraphics[width=0.75\linewidth]{Figures/...}
+\newcommand{\figplaceholder}[1]{\fcolorbox{gray}{gray!8}{\parbox{0.75\linewidth}{\centering\itshape\vspace{0.8em}\colorbox{yellow}{[Insert figure]} #1\vspace{0.8em}}}}
+
+% ---------- General information (edit here)
+\newcommand{\docType}{MID TERM PROJECT} % e.g. change to MIDTERM PROJECT REPORT if needed
+\newcommand{\thesisTitle}{Centralised Backup with Proxmox Backup Server}
+\newcommand{\studentOne}{TRẦN QUỐC TRÍ TRUNG}
+\newcommand{\studentOneID}{20225558}
+\newcommand{\studentTwo}{NGUYỄN MINH TÚ}
+\newcommand{\studentTwoID}{20225588}
+\newcommand{\major}{Cyber Security}
+\newcommand{\supervisor}{Dr.\ Tran Hoang Hai}
+\newcommand{\courseName}{IP Network Design and Administration}
+\newcommand{\classCode}{\fillin{Class code}}
+\newcommand{\schoolName}{SCHOOL OF INFORMATION AND COMMUNICATION TECHNOLOGY}
+\newcommand{\thesisDate}{Hanoi, 11/2026}
+
+\let\cleardoublepage\clearpage % no blank pages between sections
+
+\begin{document}
+
+\input{Cover page}
+
+%\input{Pledge}
+
+\addtocontents{toc}{\protect\thispagestyle{empty}}
+\tableofcontents
+\thispagestyle{empty}
+\cleardoublepage
+
+\input{Abbreviations}
+
+{\let\oldnumberline\numberline
+\renewcommand{\numberline}[1]{Figure~#1.\hspace{0.8em}}
+\listoffigures}
+\phantomsection\addcontentsline{toc}{section}{\numberline {} LIST OF FIGURES}
+\newpage
+
+ %Tạo danh mục bảng biểu.
+{\let\oldnumberline\numberline
+\renewcommand{\numberline}[1]{Table~#1.\hspace{0.8em}}
+\listoftables}
+\phantomsection\addcontentsline{toc}{section}{\numberline {} LIST OF TABLES}
+\newpage
+
+\input{Duty roster}
+
+\pagenumbering{arabic} % Đánh số thứ tự 1,2,3...
+
+\input{Chapter 1}
+\newpage
+\input{Chapter 2}
+\newpage
+\input{Chapter 3}
+\newpage
+\input{Chapter 4}
+\newpage
+\input{Chapter 5}
+\newpage
+\input{Chapter 6}
+\newpage
+\input{Chapter 7}
+\newpage
+\phantomsection\addcontentsline{toc}{section}{\numberline {}REFERENCES}
+% \bibliographystyle{IEEEtran}
+% \bibliography{References}
+\begin{thebibliography}{99}
+\footnotesize\setlength{\itemsep}{0pt}\setlength{\parskip}{2pt}
+\bibitem{pbsdocs} Proxmox Server Solutions GmbH, ``Proxmox Backup Server Administration Guide,'' [Online]. Available: \url{https://pbs.proxmox.com/docs/}.
+
+\bibitem{pbstech} Proxmox Server Solutions GmbH, ``Proxmox Backup Server -- Technical Overview,'' [Online]. Available: \url{https://pbs.proxmox.com/docs/technical-overview.html}.
+
+\bibitem{pbsmaint} Proxmox Server Solutions GmbH, ``Proxmox Backup Server -- Maintenance Tasks,'' [Online]. Available: \url{https://pbs.proxmox.com/docs/maintenance.html}.
+
+\bibitem{pbsuser} Proxmox Server Solutions GmbH, ``Proxmox Backup Server -- User Management,'' [Online]. Available: \url{https://pbs.proxmox.com/docs/user-management.html}.
+
+\bibitem{pveadmin} Proxmox Server Solutions GmbH, ``Proxmox VE Administration Guide, Release 8,'' [Online]. Available: \url{https://pve.proxmox.com/pve-docs-8/pve-admin-guide.pdf}.
+
+\bibitem{bareosdocs} Bareos GmbH \& Co. KG, ``Bareos Documentation: What is Bareos?'' [Online]. Available: \url{https://docs.bareos.org/}.
+
+\bibitem{psa2026} Proxmox Server Solutions GmbH, ``PSA-2026-00043-1: Authentication bypass in EOL Proxmox VE 7 release,'' Proxmox VE security advisories, 2026. [Online]. Available: \url{https://forum.proxmox.com/threads/proxmox-virtual-environment-security-advisories.149331/}.
+
+\bibitem{nvd54391} NIST National Vulnerability Database, ``CVE-2023-54391: Proxmox VE authentication bypass via tfa-challenge.'' [Online]. Available: \url{https://nvd.nist.gov/vuln/detail/CVE-2023-54391}.
+
+\bibitem{rapid7esxiargs} Rapid7, ``Ransomware Campaign Compromising VMware ESXi Servers (ESXiArgs),'' 2023. [Online]. Available: \url{https://www.rapid7.com/blog/post/2023/02/06/ransomware-campaign-compromising-vmware-esxi-servers/}.
+
+\bibitem{msft37085} Microsoft Threat Intelligence, ``Ransomware operators exploit ESXi hypervisor vulnerability for mass encryption,'' 2024. [Online]. Available: \url{https://www.microsoft.com/en-us/security/blog/2024/07/29/ransomware-operators-exploit-esxi-hypervisor-vulnerability-for-mass-encryption/}.
+
+\bibitem{sqlitepragma} SQLite, ``Pragma statements: integrity\_check,'' [Online]. Available: \url{https://sqlite.org/pragma.html#pragma_integrity_check}.
+
+\bibitem{alpinecloud} Alpine Linux, ``Cloud images,'' [Online]. Available: \url{https://alpinelinux.org/cloud/}.
+
+\bibitem{tcvn11930} Ministry of Science and Technology of Vietnam, \textit{TCVN 11930:2017 Information technology -- Security techniques -- Basic requirements for information system security by security level}, 2017.
+\end{thebibliography}
+
+
+\end{document}
